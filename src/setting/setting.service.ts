@@ -5,12 +5,13 @@ import {
   Injectable,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Repository } from 'typeorm';
+import { LessThanOrEqual, Repository } from 'typeorm';
 import { Setting } from './setting.entity';
 import { UpdateSettingsDto } from './dtos/update-settings.dto';
 import Redis from 'ioredis';
 import { REDIS_CLIENT } from '@/redis/redis.provider';
 import { removeUndefined } from '@/common/utils/remove-undefined.util';
+import { addDays, startOfDay } from 'date-fns';
 
 @Injectable()
 export class SettingService {
@@ -25,7 +26,14 @@ export class SettingService {
     let settings: Setting;
 
     if (!cachedSettings) {
-      settings = (await this.settingRepository.findOneBy({ id: 1 })) as Setting;
+      settings = (await this.settingRepository.findOne({
+        where: {
+          effective_from: LessThanOrEqual(new Date()),
+        },
+        order: {
+          effective_from: 'DESC',
+        },
+      })) as Setting;
 
       if (!settings) {
         throw new NotFoundException('Settings not found');
@@ -40,15 +48,47 @@ export class SettingService {
     return settings;
   }
 
-  async updateSettings(dto: UpdateSettingsDto): Promise<Setting> {
-    const settings = await this.settingRepository.findOneBy({ id: 1 });
+  async createNewSettings(
+    dto: UpdateSettingsDto,
+    effectiveFrom: Date,
+  ): Promise<Setting> {
+    const settings = this.settingRepository.create({
+      ...dto,
+      effective_from: effectiveFrom,
+    });
 
-    if (!settings) {
+    await this.settingRepository.save(settings);
+
+    return settings;
+  }
+
+  async deleteLatestSettings(): Promise<void> {
+    const latest = await this.settingRepository.findOne({
+      order: {
+        effective_from: 'DESC',
+      },
+    });
+
+    if (!latest) {
+      throw new NotFoundException('Cannot found settings in the system !');
+    }
+
+    await this.settingRepository.remove(latest);
+  }
+
+  async updateSettings(dto: UpdateSettingsDto): Promise<Setting> {
+    const settings = await this.settingRepository.find({
+      order: {
+        effective_from: 'ASC',
+      },
+    });
+
+    if (settings.length === 0) {
       throw new NotFoundException('There is no settings found !');
     }
 
-    const finalOpening = dto.opening_time ?? settings?.opening_time;
-    const finalClosing = dto.closing_time ?? settings?.closing_time;
+    const finalOpening = dto.opening_time ?? settings[0].opening_time;
+    const finalClosing = dto.closing_time ?? settings[0].closing_time;
 
     if (finalOpening === finalClosing) {
       throw new BadRequestException(
@@ -56,14 +96,47 @@ export class SettingService {
       );
     }
 
-    const cleanDto = removeUndefined(dto); // Remove undefined key from Dto 
+    const today = startOfDay(new Date());
+    let latestSettings: Setting;
 
-    Object.assign(settings, cleanDto);
+    if (settings.length > 1) {
+      if (startOfDay(settings[1].effective_from) <= today) {
+        Object.assign(settings[0], settings[1]);
+      }
+      await this.deleteLatestSettings();
+    }
 
-    await this.settingRepository.save(settings);
+    if (dto.booking_window_days) {
+      settings[0].booking_window_days = dto.booking_window_days;
+    }
 
-    await this.redis.set('settings', JSON.stringify(settings), 'EX', 3600); // Update cached settings
+    await this.settingRepository.save(settings[0]);
 
-    return settings;
+    const clearDto = removeUndefined(dto);
+    const dtoKeys = Object.keys(clearDto);
+
+    const isOnlyBookingWindow =
+      dtoKeys.length === 0 ||
+      (dtoKeys.length === 1 && dtoKeys[0] === 'booking_window_days');
+
+    if (isOnlyBookingWindow) {
+      await this.redis.del('settings');
+      return settings[0]; 
+    }
+
+    const { id, updated_at, ...settingFields } = settings[0];
+    const fullFutureData = {
+      ...settingFields,
+      ...clearDto,
+    };
+
+    latestSettings = await this.createNewSettings(
+      fullFutureData,
+      addDays(today, settings[0].booking_window_days),
+    );
+
+    await this.redis.del('settings'); // Removed cached settings
+
+    return latestSettings;
   }
 }

@@ -11,7 +11,7 @@ import {
   LessThan,
   LessThanOrEqual,
   MoreThanOrEqual,
-  Not,
+  In,
   Repository,
 } from 'typeorm';
 import { Reservation, ReservationStatus } from './reservation.entity';
@@ -94,7 +94,7 @@ export class ReservationService {
           MoreThanOrEqual(minSeatingTime),
           LessThan(maxSeatingTime),
         ),
-        status: Not(ReservationStatus.CANCELED),
+        status: In([ReservationStatus.RESERVED, ReservationStatus.WAITING]),
       },
     });
 
@@ -128,6 +128,12 @@ export class ReservationService {
     // Check Client Selected Category
     if (!category) {
       throw new NotFoundException('There is no category with that id !');
+    }
+
+    const settings = await this.settingService.getSettings();
+    
+    if (dto.guest_count > settings.max_guest_count) {
+      throw new BadRequestException(`Max guest count is: ${settings.max_guest_count}`);
     }
 
     await this.validateReservationDateAndTime(dto, category);

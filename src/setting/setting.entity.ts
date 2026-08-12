@@ -1,4 +1,4 @@
-import { Column, Entity, PrimaryGeneratedColumn, UpdateDateColumn } from 'typeorm';
+import { Column,Entity, PrimaryGeneratedColumn, UpdateDateColumn } from 'typeorm';
 
 @Entity()
 export class Setting {
@@ -25,6 +25,9 @@ export class Setting {
 
   @Column()
   max_guest_count: number;
+
+  @Column({nullable:true})
+  effective_from: Date;
 
   @UpdateDateColumn()
   updated_at: Date;
